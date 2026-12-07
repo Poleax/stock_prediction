@@ -50,7 +50,8 @@ def fetch_prices(symbol: str, period: str) -> pd.DataFrame:
 
 
 def upsert_prices(conn, ticker_id: int, df: pd.DataFrame) -> int:
-    """Вставляет/обновляет строки в historical_prices. Возвращает кол-во строк."""
+    """Вставляет/обновляет строки в historical_prices и удаляет «зависшие»
+    даты в диапазоне загрузки. Возвращает кол-во вставленных/обновлённых строк."""
     rows = []
     for trade_date, row in df.iterrows():
         # Пропускаем строки с NaN в close (праздники/сбои)
@@ -68,6 +69,7 @@ def upsert_prices(conn, ticker_id: int, df: pd.DataFrame) -> int:
         ))
     if not rows:
         return 0
+    dates = [r[1] for r in rows]
     with conn.cursor() as cur:
         execute_values(
             cur,
@@ -83,6 +85,19 @@ def upsert_prices(conn, ticker_id: int, df: pd.DataFrame) -> int:
                 volume = EXCLUDED.volume
             """,
             rows,
+        )
+        # Удаляем «зависшие» строки: даты в диапазоне загрузки, которых нет в
+        # свежих данных. Так убираются разовые закрытия бирж (например,
+        # 2025-01-09 — траур по Картеру) и праздники вне стандартного
+        # календаря, оставшиеся от прошлых загрузок. ETL самоисцеляется.
+        cur.execute(
+            """
+            DELETE FROM historical_prices
+            WHERE ticker_id = %s
+              AND trade_date BETWEEN %s AND %s
+              AND trade_date <> ALL(%s)
+            """,
+            (ticker_id, min(dates), max(dates), dates),
         )
     conn.commit()
     return len(rows)

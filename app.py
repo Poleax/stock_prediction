@@ -163,13 +163,27 @@ fig.add_trace(go.Scatter(
 ))
 
 if forecast:
+    fc = forecast["df"]
     fig.add_trace(go.Scatter(
-        x=forecast["df"]["target_date"],
-        y=forecast["df"]["predicted_price"],
+        x=fc["target_date"],
+        y=fc["predicted_price"],
         mode="lines+markers",
         name="Прогноз",
         line=dict(color="red", dash="dash"),
     ))
+    # 95% доверительный интервал: есть только у ARIMA, у naive — NaN
+    if fc["lower"].notna().all():
+        band_x = list(fc["target_date"]) + list(fc["target_date"])[::-1]
+        band_y = list(fc["upper"]) + list(fc["lower"])[::-1]
+        fig.add_trace(go.Scatter(
+            x=band_x,
+            y=band_y,
+            fill="toself",
+            fillcolor="rgba(255,0,0,0.12)",
+            line=dict(width=0),
+            name="95% интервал",
+            hoverinfo="skip",
+        ))
 
 fig.update_layout(
     height=450,
@@ -179,6 +193,14 @@ fig.update_layout(
     margin=dict(l=20, r=20, t=20, b=20),
 )
 st.plotly_chart(fig, width="stretch")
+
+if forecast and model == "arima":
+    lo = float(forecast["df"]["lower"].iloc[-1])
+    hi = float(forecast["df"]["upper"].iloc[-1])
+    st.caption(
+        f"95% доверительный интервал на {days}-й день: ${lo:.2f} – ${hi:.2f}. "
+        "Ширина полосы растёт с горизонтом — это честная мера неопределённости."
+    )
 
 # Таблица
 st.subheader("Последние прогнозы из базы")

@@ -21,7 +21,19 @@ def _series(n: int = 250) -> pd.Series:
 def test_forecast_len_and_columns():
     df = fit_and_forecast(_series(), 10, "arima")
     assert len(df) == 10
-    assert set(df.columns) == {"target_date", "predicted_price"}
+    assert set(df.columns) == {"target_date", "predicted_price", "lower", "upper"}
+
+
+def test_arima_confidence_interval_brackets_forecast():
+    df = fit_and_forecast(_series(), 10, "arima")
+    assert df["lower"].notna().all() and df["upper"].notna().all()
+    assert (df["lower"] <= df["predicted_price"]).all()
+    assert (df["predicted_price"] <= df["upper"]).all()
+
+
+def test_naive_has_no_confidence_interval():
+    df = fit_and_forecast(_series(), 5, "naive")
+    assert df["lower"].isna().all() and df["upper"].isna().all()
 
 
 def test_forecast_dates_are_weekdays():

@@ -8,7 +8,7 @@
   4. Пишем результат в predictions (upsert по ticker_id + model_name + target_date).
 
 Модели:
-  arima — ARIMA(2, 1, 2) на уровнях цены (statsmodels)
+  arima — ARIMA(2, 1, 2) с линейным трендом (дрейфом) на уровнях цены (statsmodels)
   naive — наивный прогноз «последняя известная цена» (бейзлайн для сравнения)
 
 Использование:
@@ -67,6 +67,11 @@ def load_history(conn, ticker_id: int, lookback_days: int = 730) -> pd.Series:
     )
     # В базе уже только торговые дни, но на всякий случай отбрасываем выходные
     s = s[s.index.dayofweek < 5]
+    # и праздники NYSE: в старых/демо-данных могли остаться «праздничные» строки,
+    # которые дают ложные скачки цены и раздувают дисперсию прогноза
+    if not s.empty:
+        holidays = _nyse_holidays(s.index.min().date(), s.index.max().date())
+        s = s[~pd.Index([d.date() in holidays for d in s.index])]
     if s.empty:
         raise ValueError(f"Нет торговых дней в истории для ticker_id={ticker_id}")
     return s
@@ -107,7 +112,11 @@ def next_trading_days(last_date: pd.Timestamp, count: int) -> list[pd.Timestamp]
 
 
 def fit_and_forecast(series: pd.Series, days: int, model_name: str = "arima") -> pd.DataFrame:
-    """Возвращает DataFrame [target_date, predicted_price] на `days` торговых дней."""
+    """Возвращает DataFrame [target_date, predicted_price, lower, upper] на `days` торговых дней.
+
+    lower/upper — 95% доверительный интервал прогноза; для модели `naive`
+    он не определён (NaN), так как наивный прогноз — детерминированная константа.
+    """
     if days < 1:
         raise ValueError("Горизонт прогноза должен быть >= 1 торгового дня")
     if len(series) < MIN_HISTORY:
@@ -123,6 +132,8 @@ def fit_and_forecast(series: pd.Series, days: int, model_name: str = "arima") ->
 
     if model_name == "naive":
         predicted = np.full(days, float(series.iloc[-1]), dtype=float)
+        lower = np.full(days, np.nan)
+        upper = np.full(days, np.nan)
     else:
         # statsmodels не умеет out-of-sample прогноз с «рваным» DatetimeIndex
         # (выходные и праздники выброшены), поэтому сбрасываем индекс на RangeIndex,
@@ -132,12 +143,21 @@ def fit_and_forecast(series: pd.Series, days: int, model_name: str = "arima") ->
             # Гасим только ConvergenceWarning (несошедшаяся оптимизация),
             # а не все предупреждения разом.
             warnings.filterwarnings("ignore", category=ConvergenceWarning)
-            fitted = ARIMA(values, order=ARIMA_ORDER).fit()
-        predicted = np.asarray(fitted.forecast(steps=days), dtype=float)
+            # trend="t" — линейный тренд в уровнях = постоянный дрейф в разностях.
+            # Без него (по умолчанию при d=1) прогноз сходится к последней цене
+            # и рисует горизонтальную прямую.
+            fitted = ARIMA(values, order=ARIMA_ORDER, trend="t").fit()
+        result = fitted.get_forecast(steps=days)
+        predicted = np.asarray(result.predicted_mean, dtype=float)
+        ci = result.conf_int(alpha=0.05)
+        lower = np.asarray(ci.iloc[:, 0], dtype=float)
+        upper = np.asarray(ci.iloc[:, 1], dtype=float)
 
     return pd.DataFrame({
         "target_date": next_trading_days(last_date, days),
         "predicted_price": predicted,
+        "lower": lower,
+        "upper": upper,
     })
 
 
