@@ -47,6 +47,14 @@
 
 ## Быстрый старт (macOS / Linux)
 
+Требуется Python 3.10+ (проверьте: `python3 --version`). PostgreSQL удобно поставить
+через Homebrew — на нём проект и проверялся:
+
+```bash
+brew install postgresql@16
+brew services start postgresql@16
+```
+
 ```bash
 # 1. База данных
 createdb stock_prediction
@@ -62,8 +70,11 @@ pip install -r requirements.txt
 python -m etl.load_prices --period 5y
 
 # 4. Интерфейс
-streamlit run app.py        # http://localhost:8501
+python -m streamlit run app.py        # http://localhost:8501
 ```
+
+> Если `createdb` недоступен или требует пароль — задайте параметры `DB_*`
+> (см. «Конфигурация БД»).
 
 Через `make` (только macOS / Linux; в Windows `make` по умолчанию нет):
 
