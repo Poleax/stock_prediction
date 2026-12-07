@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 import psycopg2
 import streamlit as st
 
-from etl.db import DB_CONFIG
+from etl.db import connect
 from etl.predict import backtest, fit_and_forecast, get_ticker, load_history, save_predictions
 
 LOOKBACK_DAYS = 730
@@ -24,10 +24,10 @@ MODEL_LABELS = {
 st.set_page_config(page_title="Прогноз акций", layout="wide")
 
 
-def query_df(sql: str, params=None, columns=None) -> pd.DataFrame:
+def query_df(sql: str, params: tuple | None = None, columns: list[str] | None = None) -> pd.DataFrame:
     """Один запрос — одно соединение: psycopg2 не потокобезопасен,
     а долгоживущее соединение после ошибки залипает в состоянии aborted."""
-    with closing(psycopg2.connect(**DB_CONFIG)) as conn:
+    with closing(connect()) as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params or ())
             rows = cur.fetchall()
@@ -41,7 +41,7 @@ def load_tickers() -> pd.DataFrame:
 
 
 def get_ticker_id(symbol: str) -> int:
-    with closing(psycopg2.connect(**DB_CONFIG)) as conn:
+    with closing(connect()) as conn:
         return get_ticker(conn, symbol)[0]
 
 
@@ -106,7 +106,7 @@ st.session_state.setdefault("forecast", None)
 if predict_btn:
     try:
         with st.spinner(f"Обучение модели {MODEL_LABELS[model]}..."):
-            with closing(psycopg2.connect(**DB_CONFIG)) as conn:
+            with closing(connect()) as conn:
                 series = load_history(conn, ticker_id, LOOKBACK_DAYS)
                 forecast_df = fit_and_forecast(series, days, model)
                 save_predictions(conn, ticker_id, model, forecast_df)

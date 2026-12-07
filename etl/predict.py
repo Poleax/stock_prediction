@@ -26,6 +26,7 @@ import pandas as pd
 from dateutil.easter import easter
 from pandas.tseries.holiday import USFederalHolidayCalendar
 from psycopg2.extras import execute_values
+from statsmodels.tools.sm_exceptions import ConvergenceWarning
 from statsmodels.tsa.arima.model import ARIMA
 
 if __package__ in (None, ""):  # запуск как `python etl/predict.py`
@@ -36,6 +37,7 @@ from etl.db import DB_CONFIG, connect  # noqa: E402
 # Меньше этого числа наблюдений ARIMA(2,1,2) обучать бессмысленно
 MIN_HISTORY = 30
 MODELS = ("arima", "naive")
+ARIMA_ORDER = (2, 1, 2)  # (p, d, q) — порядок модели ARIMA
 
 # Праздники, которые NYSE не отмечает, хотя они федеральные
 _NYSE_IGNORED_HOLIDAYS = {"Columbus Day", "Veterans Day"}
@@ -87,7 +89,7 @@ def _nyse_holidays(start: date, end: date) -> set:
     return holidays
 
 
-def next_trading_days(last_date: pd.Timestamp, count: int) -> list:
+def next_trading_days(last_date: pd.Timestamp, count: int) -> list[pd.Timestamp]:
     """Следующие `count` торговых дат после last_date (без выходных и праздников NYSE)."""
     start = last_date.date() + timedelta(days=1)
     horizon_end = start + timedelta(days=count * 2 + 45)
@@ -95,7 +97,9 @@ def next_trading_days(last_date: pd.Timestamp, count: int) -> list:
 
     days = []
     cur = start
-    while len(days) < count:
+    # Верхняя граница = horizon_end: страховка от вечного цикла на случай
+    # аномального календаря (горизонт заведомо шире, чем нужно).
+    while len(days) < count and cur <= horizon_end:
         if cur.weekday() < 5 and cur not in holidays:
             days.append(pd.Timestamp(cur))
         cur += timedelta(days=1)
@@ -125,8 +129,10 @@ def fit_and_forecast(series: pd.Series, days: int, model_name: str = "arima") ->
         # а реальные даты генерируем отдельно.
         values = series.reset_index(drop=True).astype(float)
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fitted = ARIMA(values, order=(2, 1, 2)).fit()
+            # Гасим только ConvergenceWarning (несошедшаяся оптимизация),
+            # а не все предупреждения разом.
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            fitted = ARIMA(values, order=ARIMA_ORDER).fit()
         predicted = np.asarray(fitted.forecast(steps=days), dtype=float)
 
     return pd.DataFrame({
@@ -190,7 +196,7 @@ def save_predictions(conn, ticker_id: int, model_name: str, df: pd.DataFrame) ->
     return len(rows)
 
 
-def get_ticker(conn, symbol: str):
+def get_ticker(conn, symbol: str) -> tuple[int, str]:
     with conn.cursor() as cur:
         cur.execute("SELECT id, symbol FROM tickers WHERE symbol = %s", (symbol,))
         row = cur.fetchone()

@@ -30,6 +30,29 @@ CREATE TABLE IF NOT EXISTS historical_prices (
 -- колонкам, поэтому отдельный индекс был избыточен (лишняя запись при вставке).
 DROP INDEX IF EXISTS idx_historical_prices_ticker_date;
 
+-- Ограничения целостности цен (идемпотентно — для уже существующей БД)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'historical_prices_close_positive') THEN
+        ALTER TABLE historical_prices
+            ADD CONSTRAINT historical_prices_close_positive CHECK (close > 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'historical_prices_ohlc_consistent') THEN
+        ALTER TABLE historical_prices
+            ADD CONSTRAINT historical_prices_ohlc_consistent CHECK (
+                high >= low
+                AND high >= open
+                AND high >= close
+                AND low  <= open
+                AND low  <= close
+            );
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'historical_prices_volume_non_negative') THEN
+        ALTER TABLE historical_prices
+            ADD CONSTRAINT historical_prices_volume_non_negative CHECK (volume >= 0);
+    END IF;
+END $$;
+
 -- Прогнозы, сделанные моделью
 -- prediction_date — когда прогноз был посчитан (обновляется при пересчёте)
 CREATE TABLE IF NOT EXISTS predictions (

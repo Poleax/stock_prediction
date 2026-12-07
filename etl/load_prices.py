@@ -20,7 +20,7 @@ if __package__ in (None, ""):  # запуск как `python etl/load_prices.py`
 from etl.db import connect  # noqa: E402
 
 
-def get_tickers(conn, symbol=None):
+def get_tickers(conn, symbol: str | None = None) -> list[tuple[int, str]]:
     """Возвращает [(id, symbol), ...] из таблицы tickers."""
     with conn.cursor() as cur:
         if symbol:
@@ -88,11 +88,11 @@ def upsert_prices(conn, ticker_id: int, df: pd.DataFrame) -> int:
     return len(rows)
 
 
-def _num(v):
+def _num(v) -> float | None:
     return None if pd.isna(v) else float(v)
 
 
-def _int(v):
+def _int(v) -> int | None:
     return None if pd.isna(v) else int(v)
 
 

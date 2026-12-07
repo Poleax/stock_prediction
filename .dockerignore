@@ -1,0 +1,12 @@
+.git/
+.gitignore
+.env
+.DS_Store
+*.log
+.venv/
+venv/
+__pycache__/
+*.pyc
+user_data/
+pgdata/
+.streamlit/

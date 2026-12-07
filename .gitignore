@@ -1,4 +1,10 @@
 .venv/
+venv/
 __pycache__/
 user_data/
 *.pyc
+.env
+.DS_Store
+*.log
+.streamlit/secrets.toml
+pgdata/
