@@ -8,6 +8,7 @@
 import os
 
 import psycopg2
+from psycopg2.extensions import connection
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -24,7 +25,7 @@ for _key, _env in (
         DB_CONFIG[_key] = _value
 
 
-def connect():
+def connect() -> connection:
     """Новое соединение с БД. Вызывающий код отвечает за закрытие."""
     if DATABASE_URL:
         return psycopg2.connect(DATABASE_URL)

@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 import psycopg2
 import streamlit as st
 
-from etl.db import DB_CONFIG
+from etl.db import connect
 from etl.predict import backtest, fit_and_forecast, get_ticker, load_history, save_predictions
 
 LOOKBACK_DAYS = 730
@@ -24,10 +24,10 @@ MODEL_LABELS = {
 st.set_page_config(page_title="Прогноз акций", layout="wide")
 
 
-def query_df(sql: str, params=None, columns=None) -> pd.DataFrame:
+def query_df(sql: str, params: tuple | None = None, columns: list[str] | None = None) -> pd.DataFrame:
     """Один запрос — одно соединение: psycopg2 не потокобезопасен,
     а долгоживущее соединение после ошибки залипает в состоянии aborted."""
-    with closing(psycopg2.connect(**DB_CONFIG)) as conn:
+    with closing(connect()) as conn:
         with conn.cursor() as cur:
             cur.execute(sql, params or ())
             rows = cur.fetchall()
@@ -41,7 +41,7 @@ def load_tickers() -> pd.DataFrame:
 
 
 def get_ticker_id(symbol: str) -> int:
-    with closing(psycopg2.connect(**DB_CONFIG)) as conn:
+    with closing(connect()) as conn:
         return get_ticker(conn, symbol)[0]
 
 
@@ -106,7 +106,7 @@ st.session_state.setdefault("forecast", None)
 if predict_btn:
     try:
         with st.spinner(f"Обучение модели {MODEL_LABELS[model]}..."):
-            with closing(psycopg2.connect(**DB_CONFIG)) as conn:
+            with closing(connect()) as conn:
                 series = load_history(conn, ticker_id, LOOKBACK_DAYS)
                 forecast_df = fit_and_forecast(series, days, model)
                 save_predictions(conn, ticker_id, model, forecast_df)
@@ -163,13 +163,27 @@ fig.add_trace(go.Scatter(
 ))
 
 if forecast:
+    fc = forecast["df"]
     fig.add_trace(go.Scatter(
-        x=forecast["df"]["target_date"],
-        y=forecast["df"]["predicted_price"],
+        x=fc["target_date"],
+        y=fc["predicted_price"],
         mode="lines+markers",
         name="Прогноз",
         line=dict(color="red", dash="dash"),
     ))
+    # 95% доверительный интервал: есть только у ARIMA, у naive — NaN
+    if fc["lower"].notna().all():
+        band_x = list(fc["target_date"]) + list(fc["target_date"])[::-1]
+        band_y = list(fc["upper"]) + list(fc["lower"])[::-1]
+        fig.add_trace(go.Scatter(
+            x=band_x,
+            y=band_y,
+            fill="toself",
+            fillcolor="rgba(255,0,0,0.12)",
+            line=dict(width=0),
+            name="95% интервал",
+            hoverinfo="skip",
+        ))
 
 fig.update_layout(
     height=450,
@@ -179,6 +193,14 @@ fig.update_layout(
     margin=dict(l=20, r=20, t=20, b=20),
 )
 st.plotly_chart(fig, width="stretch")
+
+if forecast and model == "arima":
+    lo = float(forecast["df"]["lower"].iloc[-1])
+    hi = float(forecast["df"]["upper"].iloc[-1])
+    st.caption(
+        f"95% доверительный интервал на {days}-й день: ${lo:.2f} – ${hi:.2f}. "
+        "Ширина полосы растёт с горизонтом — это честная мера неопределённости."
+    )
 
 # Таблица
 st.subheader("Последние прогнозы из базы")

@@ -8,7 +8,7 @@
   4. Пишем результат в predictions (upsert по ticker_id + model_name + target_date).
 
 Модели:
-  arima — ARIMA(2, 1, 2) на уровнях цены (statsmodels)
+  arima — ARIMA(2, 1, 2) с линейным трендом (дрейфом) на уровнях цены (statsmodels)
   naive — наивный прогноз «последняя известная цена» (бейзлайн для сравнения)
 
 Использование:
@@ -26,6 +26,7 @@ import pandas as pd
 from dateutil.easter import easter
 from pandas.tseries.holiday import USFederalHolidayCalendar
 from psycopg2.extras import execute_values
+from statsmodels.tools.sm_exceptions import ConvergenceWarning
 from statsmodels.tsa.arima.model import ARIMA
 
 if __package__ in (None, ""):  # запуск как `python etl/predict.py`
@@ -36,6 +37,7 @@ from etl.db import DB_CONFIG, connect  # noqa: E402
 # Меньше этого числа наблюдений ARIMA(2,1,2) обучать бессмысленно
 MIN_HISTORY = 30
 MODELS = ("arima", "naive")
+ARIMA_ORDER = (2, 1, 2)  # (p, d, q) — порядок модели ARIMA
 
 # Праздники, которые NYSE не отмечает, хотя они федеральные
 _NYSE_IGNORED_HOLIDAYS = {"Columbus Day", "Veterans Day"}
@@ -65,6 +67,11 @@ def load_history(conn, ticker_id: int, lookback_days: int = 730) -> pd.Series:
     )
     # В базе уже только торговые дни, но на всякий случай отбрасываем выходные
     s = s[s.index.dayofweek < 5]
+    # и праздники NYSE: в старых/демо-данных могли остаться «праздничные» строки,
+    # которые дают ложные скачки цены и раздувают дисперсию прогноза
+    if not s.empty:
+        holidays = _nyse_holidays(s.index.min().date(), s.index.max().date())
+        s = s[~pd.Index([d.date() in holidays for d in s.index])]
     if s.empty:
         raise ValueError(f"Нет торговых дней в истории для ticker_id={ticker_id}")
     return s
@@ -87,7 +94,7 @@ def _nyse_holidays(start: date, end: date) -> set:
     return holidays
 
 
-def next_trading_days(last_date: pd.Timestamp, count: int) -> list:
+def next_trading_days(last_date: pd.Timestamp, count: int) -> list[pd.Timestamp]:
     """Следующие `count` торговых дат после last_date (без выходных и праздников NYSE)."""
     start = last_date.date() + timedelta(days=1)
     horizon_end = start + timedelta(days=count * 2 + 45)
@@ -95,7 +102,9 @@ def next_trading_days(last_date: pd.Timestamp, count: int) -> list:
 
     days = []
     cur = start
-    while len(days) < count:
+    # Верхняя граница = horizon_end: страховка от вечного цикла на случай
+    # аномального календаря (горизонт заведомо шире, чем нужно).
+    while len(days) < count and cur <= horizon_end:
         if cur.weekday() < 5 and cur not in holidays:
             days.append(pd.Timestamp(cur))
         cur += timedelta(days=1)
@@ -103,7 +112,11 @@ def next_trading_days(last_date: pd.Timestamp, count: int) -> list:
 
 
 def fit_and_forecast(series: pd.Series, days: int, model_name: str = "arima") -> pd.DataFrame:
-    """Возвращает DataFrame [target_date, predicted_price] на `days` торговых дней."""
+    """Возвращает DataFrame [target_date, predicted_price, lower, upper] на `days` торговых дней.
+
+    lower/upper — 95% доверительный интервал прогноза; для модели `naive`
+    он не определён (NaN), так как наивный прогноз — детерминированная константа.
+    """
     if days < 1:
         raise ValueError("Горизонт прогноза должен быть >= 1 торгового дня")
     if len(series) < MIN_HISTORY:
@@ -119,19 +132,32 @@ def fit_and_forecast(series: pd.Series, days: int, model_name: str = "arima") ->
 
     if model_name == "naive":
         predicted = np.full(days, float(series.iloc[-1]), dtype=float)
+        lower = np.full(days, np.nan)
+        upper = np.full(days, np.nan)
     else:
         # statsmodels не умеет out-of-sample прогноз с «рваным» DatetimeIndex
         # (выходные и праздники выброшены), поэтому сбрасываем индекс на RangeIndex,
         # а реальные даты генерируем отдельно.
         values = series.reset_index(drop=True).astype(float)
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fitted = ARIMA(values, order=(2, 1, 2)).fit()
-        predicted = np.asarray(fitted.forecast(steps=days), dtype=float)
+            # Гасим только ConvergenceWarning (несошедшаяся оптимизация),
+            # а не все предупреждения разом.
+            warnings.filterwarnings("ignore", category=ConvergenceWarning)
+            # trend="t" — линейный тренд в уровнях = постоянный дрейф в разностях.
+            # Без него (по умолчанию при d=1) прогноз сходится к последней цене
+            # и рисует горизонтальную прямую.
+            fitted = ARIMA(values, order=ARIMA_ORDER, trend="t").fit()
+        result = fitted.get_forecast(steps=days)
+        predicted = np.asarray(result.predicted_mean, dtype=float)
+        ci = result.conf_int(alpha=0.05)
+        lower = np.asarray(ci.iloc[:, 0], dtype=float)
+        upper = np.asarray(ci.iloc[:, 1], dtype=float)
 
     return pd.DataFrame({
         "target_date": next_trading_days(last_date, days),
         "predicted_price": predicted,
+        "lower": lower,
+        "upper": upper,
     })
 
 
@@ -190,7 +216,7 @@ def save_predictions(conn, ticker_id: int, model_name: str, df: pd.DataFrame) ->
     return len(rows)
 
 
-def get_ticker(conn, symbol: str):
+def get_ticker(conn, symbol: str) -> tuple[int, str]:
     with conn.cursor() as cur:
         cur.execute("SELECT id, symbol FROM tickers WHERE symbol = %s", (symbol,))
         row = cur.fetchone()

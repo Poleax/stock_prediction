@@ -20,6 +20,7 @@ install:
 db:
 	createdb $(DB) || true
 	$(MAKE) schema
+	$(MAKE) seed
 
 schema:
 	$(PSQL) -d $(DB) -v ON_ERROR_STOP=1 -f sql/schema.sql
